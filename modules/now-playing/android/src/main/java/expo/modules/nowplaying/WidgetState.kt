@@ -36,10 +36,5 @@ data class WidgetState(
         p.getString(KEY_ARTWORK, null),
       )
     }
-
-    /** The playback service went away (e.g. the app was closed): show "paused". */
-    fun markPaused(context: Context) {
-      prefs(context).edit().putBoolean(KEY_PLAYING, false).apply()
-    }
   }
 }

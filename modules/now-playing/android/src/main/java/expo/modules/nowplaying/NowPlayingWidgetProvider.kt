@@ -9,6 +9,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.widget.RemoteViews
 import java.io.File
 
@@ -21,6 +22,11 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
 
   companion object {
     private const val ART_SIZE_PX = 192
+    private const val PLAYBACK_SERVICE = "expo.modules.audio.service.AudioControlsService"
+    // expo-audio's AudioControlsService actions.
+    private const val ACTION_TOGGLE = "expo.modules.audio.action.TOGGLE"
+    private const val ACTION_NEXT = "expo.modules.audio.action.NEXT_TRACK"
+    private const val ACTION_PREVIOUS = "expo.modules.audio.action.PREVIOUS_TRACK"
 
     fun refreshAll(context: Context) {
       val manager = AppWidgetManager.getInstance(context)
@@ -41,9 +47,9 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
       if (art != null) views.setImageViewBitmap(R.id.np_art, art) else views.setImageViewResource(R.id.np_art, R.drawable.np_note)
 
       views.setOnClickPendingIntent(R.id.np_root, openPlayer(context))
-      views.setOnClickPendingIntent(R.id.np_play, action(context, WidgetActionReceiver.ACTION_TOGGLE, 1))
-      views.setOnClickPendingIntent(R.id.np_next, action(context, WidgetActionReceiver.ACTION_NEXT, 2))
-      views.setOnClickPendingIntent(R.id.np_previous, action(context, WidgetActionReceiver.ACTION_PREVIOUS, 3))
+      views.setOnClickPendingIntent(R.id.np_play, action(context, ACTION_TOGGLE, 1))
+      views.setOnClickPendingIntent(R.id.np_next, action(context, ACTION_NEXT, 2))
+      views.setOnClickPendingIntent(R.id.np_previous, action(context, ACTION_PREVIOUS, 3))
       return views
     }
 
@@ -56,9 +62,21 @@ class NowPlayingWidgetProvider : AppWidgetProvider() {
       return PendingIntent.getActivity(context, 0, target, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
+    /**
+     * Widget buttons go straight to expo-audio's playback service, which handles these actions
+     * in onStartCommand (the same intents its own notification buttons send on older Android).
+     * A MediaController can't be used: the service's onBind returns expo-audio's private binder
+     * instead of media3's, so controllers never connect.
+     *
+     * The service always promotes itself to the foreground in onStartCommand, so it is started
+     * as a foreground service (allowed from a widget tap); with nothing loaded it just stops
+     * being foreground again.
+     */
     private fun action(context: Context, action: String, requestCode: Int): PendingIntent {
-      val intent = Intent(context, WidgetActionReceiver::class.java).setAction(action)
-      return PendingIntent.getBroadcast(context, requestCode, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+      val intent = Intent().setClassName(context, PLAYBACK_SERVICE).setAction(action)
+      val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) PendingIntent.getForegroundService(context, requestCode, intent, flags)
+      else PendingIntent.getService(context, requestCode, intent, flags)
     }
 
     /** Decode the cover small enough for a widget (RemoteViews bitmaps are size-limited). */

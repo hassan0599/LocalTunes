@@ -16,6 +16,4 @@ android {
 
 dependencies {
   implementation 'androidx.core:core-ktx:1.15.0'
-  // Same media3 version as expo-audio, whose media session the widget controls.
-  implementation "androidx.media3:media3-session:1.9.1"
 }
