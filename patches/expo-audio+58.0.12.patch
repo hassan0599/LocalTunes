@@ -1,0 +1,113 @@
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
+index 53c36f7..de62a20 100644
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioControlsService.kt
+@@ -10,9 +10,11 @@ import android.media.AudioManager
+ import android.content.pm.ServiceInfo
+ import android.graphics.Bitmap
+ import android.graphics.BitmapFactory
++import android.os.Binder
+ import android.os.Build
+ import android.os.Bundle
+ import android.os.IBinder
++import android.os.Parcel
+ import androidx.annotation.OptIn
+ import androidx.core.app.NotificationCompat
+ import androidx.media3.common.ForwardingPlayer
+@@ -469,6 +471,7 @@ class AudioControlsService : MediaSessionService() {
+         addSession(session)
+         mediaSession = session
+         sessionMetadataPlayer = sessionPlayer
++        updateLegacyBrowserTarget()
+ 
+         updateSessionCustomLayout(playable.player.isPlaying)
+ 
+@@ -502,6 +505,7 @@ class AudioControlsService : MediaSessionService() {
+     mediaSession = null
+     sessionMetadataPlayer = null
+     clearArtwork()
++    updateLegacyBrowserTarget()
+     playable?.assignBasicMediaSession()
+     currentPlayable = null
+     stopForeground(STOP_FOREGROUND_REMOVE)
+@@ -511,11 +515,55 @@ class AudioControlsService : MediaSessionService() {
+     return mediaSession
+   }
+ 
+-  override fun onBind(intent: Intent?): IBinder {
++  override fun onBind(intent: Intent?): IBinder? {
++    // LocalTunes patch: Android Auto (and other legacy media browsers) bind with the
++    // MediaBrowserService action. They get a stable proxy that forwards to the current
++    // session's browser binder; see legacyBrowserBinder. expo-audio's own connection binds
++    // with MediaSessionService.SERVICE_INTERFACE and keeps getting the private binder below.
++    if (intent?.action == LEGACY_BROWSER_ACTION) {
++      return legacyBrowserBinder
++    }
+     super.onBind(intent)
+     return binder
+   }
+ 
++  // LocalTunes patch: Android caches the binder returned for an intent for the whole life of the
++  // service, but this service creates (and replaces) its session later, from JS. Returning
++  // media3's binder directly would hand Android Auto a cached null when it binds before anything
++  // is loaded (e.g. the phone connects to the car before LocalTunes is opened), or a dead binder
++  // after the session is replaced. Instead Auto always gets this proxy. Its calls (all one-way)
++  // run on the caller's binder thread, so the session sees Auto's own calling identity. With no
++  // session yet, calls are dropped; Auto connects again when the user opens the app in the car.
++  @Volatile
++  private var legacyBrowserTarget: IBinder? = null
++
++  private val legacyBrowserBinder = object : Binder() {
++    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
++      if (code < FIRST_CALL_TRANSACTION || code > LAST_CALL_TRANSACTION) {
++        return super.onTransact(code, data, reply, flags)
++      }
++      val target = legacyBrowserTarget ?: return true
++      return try {
++        target.transact(code, data, reply, flags)
++      } catch (e: Exception) {
++        true
++      }
++    }
++  }
++
++  /** Points the Android Auto proxy at the current session (call on the main thread). */
++  private fun updateLegacyBrowserTarget() {
++    legacyBrowserTarget = if (mediaSession != null) {
++      try {
++        super.onBind(Intent(LEGACY_BROWSER_ACTION))
++      } catch (e: Exception) {
++        null
++      }
++    } else {
++      null
++    }
++  }
++
+   fun setPlayableMetadata(playable: LockScreenPlayable, metadata: Metadata?) {
+     updateMetadataInternal(playable, metadata)
+   }
+@@ -548,6 +596,7 @@ class AudioControlsService : MediaSessionService() {
+         addSession(session)
+         mediaSession = session
+         sessionMetadataPlayer = sessionPlayer
++        updateLegacyBrowserTarget()
+ 
+         updateSessionCustomLayout(playable.player.isPlaying)
+         postOrStartForegroundNotification(startInForeground = false)
+@@ -653,6 +702,7 @@ class AudioControlsService : MediaSessionService() {
+     mediaSession = null
+     sessionMetadataPlayer = null
+     currentPlayable = null
++    legacyBrowserTarget = null
+     currentMetadata = null
+     currentOptions = null
+   }
+@@ -685,6 +735,7 @@ class AudioControlsService : MediaSessionService() {
+ 
+   companion object {
+     private const val CHANNEL_ID = "expo_audio_channel"
++    private const val LEGACY_BROWSER_ACTION = "android.media.browse.MediaBrowserService"
+     private const val ACTION_PLAY = "expo.modules.audio.action.PLAY"
+     private const val ACTION_PAUSE = "expo.modules.audio.action.PAUSE"
+     private const val ACTION_TOGGLE = "expo.modules.audio.action.TOGGLE"
