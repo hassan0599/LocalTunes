@@ -21,12 +21,14 @@ import type { SQLiteDatabase } from 'expo-sqlite';
 import {
   getSetting,
   getTracksByIds,
+  listTracks,
   markPlayed,
   setSetting,
   setTrackDurationIfMissing,
   type Track,
 } from '@/db/queries';
 import { flushListens, isListen, queueListen, TOKEN_KEY } from '@/services/listenbrainz/listenbrainz';
+import { becauseYouListened } from '@/services/musicbrainz/suggestions';
 import { usePlaysVersion } from '@/state/library';
 import { useNetwork } from '@/state/network';
 import { usePlayer } from '@/state/player';
@@ -40,6 +42,7 @@ import {
   toLoopMode,
   type PersistedQueue,
 } from './queue';
+import { AUTOPLAY_KEY, AUTOPLAY_SEEDS, pickAutoplay } from './autoplay';
 import { gainToVolume, medianGain } from './normalize';
 import { clampRate, fadeVolume } from './sleep';
 
@@ -70,6 +73,10 @@ let appliedVolume = 1;
 /** ListenBrainz: on while connected; progress of the current play through its song. */
 let scrobbling = false;
 let listen = { key: '', playedMs: 0, lastTime: 0, startedAt: 0, done: false };
+/** Autoplay: the queue end (length + last song) already extended, so it runs once per end. */
+let autoplayKey = '';
+/** Longest wait for MusicBrainz similar artists before picking from the library alone. */
+const SIMILAR_TIMEOUT_MS = 10_000;
 
 const get = usePlayer.getState;
 const set = usePlayer.setState;
@@ -91,6 +98,7 @@ export function setupPlayback(database: SQLiteDatabase): Promise<void> {
     usePlayer.subscribe(syncWidget);
     await restoreRate();
     await restoreNormalize();
+    await restoreAutoplay();
     await refreshScrobbling();
     await restoreQueue();
   })();
@@ -161,6 +169,7 @@ function handleStatus(s: AudioPlaylistStatus) {
 
   if (inSync) checkTrackSleep(s);
   if (inSync) trackListen(s);
+  if (inSync) maybeAutoplay(s);
 
   const track = get().queue[s.currentIndex];
   if (!track || !db) return;
@@ -240,6 +249,7 @@ function rebuild(queue: Track[], index: number) {
   }
   lastIndex = index;
   lastMarkedKey = '';
+  autoplayKey = '';
   updateNormalization(queue[index]);
 }
 
@@ -276,30 +286,62 @@ export function playTracksShuffled(tracks: Track[]) {
 }
 
 export function playNext(track: Track) {
+  playNextTracks([track]);
+}
+
+/** Insert songs right after the current one, in the order given. */
+export function playNextTracks(tracks: Track[]) {
+  if (!tracks.length) return;
   const p = requirePlaylist();
   const { queue, originalQueue, index } = get();
-  if (!queue.length) return playTracks([track]);
+  if (!queue.length) return playTracks(tracks);
   const at = index + 1;
   rebuilding = true;
   try {
-    p.insert(sourceFor(track), at);
+    tracks.forEach((t, i) => p.insert(sourceFor(t), at + i));
   } finally {
     rebuilding = false;
   }
   set({
-    queue: [...queue.slice(0, at), track, ...queue.slice(at)],
-    originalQueue: [...originalQueue, track],
+    queue: [...queue.slice(0, at), ...tracks, ...queue.slice(at)],
+    originalQueue: [...originalQueue, ...tracks],
   });
   void persistQueue();
 }
 
 export function addToQueue(track: Track) {
+  addTracksToQueue([track]);
+}
+
+/** Append songs to the end of the queue. */
+export function addTracksToQueue(tracks: Track[]) {
+  if (!tracks.length) return;
   const p = requirePlaylist();
   const { queue, originalQueue } = get();
-  if (!queue.length) return playTracks([track]);
-  p.add(sourceFor(track));
-  set({ queue: [...queue, track], originalQueue: [...originalQueue, track] });
+  if (!queue.length) return playTracks(tracks);
+  for (const t of tracks) p.add(sourceFor(t));
+  set({ queue: [...queue, ...tracks], originalQueue: [...originalQueue, ...tracks] });
   void persistQueue();
+}
+
+/**
+ * Re-read queued songs from the database after their info changed (edited, cover art
+ * found), so the player, lock screen and widget show the new title and cover.
+ */
+export async function refreshQueueTracks() {
+  if (!db) return;
+  const { queue, originalQueue } = get();
+  if (!queue.length) return;
+  const ids = [...new Set([...queue, ...originalQueue].map((t) => t.id))];
+  const fresh = new Map((await getTracksByIds(db, ids)).map((t) => [t.id, t]));
+  const now = get();
+  const swap = (list: Track[]) => list.map((t) => fresh.get(t.id) ?? t);
+  set({ queue: swap(now.queue), originalQueue: swap(now.originalQueue) });
+  const p = playlist;
+  if (p && lockScreenActive) {
+    const { queue: q, index } = get();
+    safely('updateLockScreenMetadata', () => p.updateLockScreenMetadata(metadataFor(q[index])));
+  }
 }
 
 /** Drop a track from the queue (e.g. after it is deleted from the library). */
@@ -585,6 +627,73 @@ function fireSleepTimer(rewind: boolean) {
     if (rewind) void p.seekTo(0).catch(() => {});
   }
   clearSleep();
+}
+
+// ---------------------------------------------------------------- autoplay
+
+/** Turn "keep playing similar songs" on or off (persisted). */
+export function setAutoplay(enabled: boolean) {
+  set({ autoplay: enabled });
+  autoplayKey = '';
+  if (db) void setSetting(db, AUTOPLAY_KEY, enabled);
+}
+
+async function restoreAutoplay() {
+  if (!db) return;
+  const saved = await getSetting<boolean>(db, AUTOPLAY_KEY);
+  if (saved === false) set({ autoplay: false });
+}
+
+/** The last song in the queue is playing: add similar songs after it, once. */
+function maybeAutoplay(s: AudioPlaylistStatus) {
+  const { queue, repeat, autoplay } = get();
+  if (!autoplay || repeat !== 'off' || !db || !s.playing || !queue.length) return;
+  if (s.currentIndex !== queue.length - 1) return;
+  const key = `${queue.length}:${queue[queue.length - 1].id}`;
+  if (key === autoplayKey) return;
+  autoplayKey = key;
+  const database = db;
+  void extendQueue(database, queue).catch((e) => console.warn('playback: autoplay failed', e));
+}
+
+async function extendQueue(database: SQLiteDatabase, snapshot: Track[]) {
+  const seeds = snapshot.slice(-AUTOPLAY_SEEDS);
+  const library = await listTracks(database);
+  const exclude = new Set(snapshot.map((t) => t.id));
+  if (!library.some((t) => !exclude.has(t.id))) return; // everything is already queued
+  const similarArtists = await similarArtistNames(database, seeds[seeds.length - 1]?.artist ?? null);
+
+  // The queue changed while we looked (new songs tapped, queue edited): try again later.
+  if (get().queue !== snapshot || !get().autoplay || get().repeat !== 'off') {
+    autoplayKey = '';
+    return;
+  }
+  const picks = pickAutoplay(seeds, library, { exclude, similarArtists });
+  if (!picks.length) return;
+  const p = playlist;
+  if (!p) return;
+  for (const t of picks) p.add(sourceFor(t));
+  set({ queue: [...snapshot, ...picks], originalQueue: [...get().originalQueue, ...picks] });
+  void persistQueue();
+}
+
+/** Artists MusicBrainz lists as similar (cached; empty offline or on any failure). */
+async function similarArtistNames(database: SQLiteDatabase, artist: string | null): Promise<string[]> {
+  if (!artist) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), SIMILAR_TIMEOUT_MS);
+    });
+    // Caught here too: a failure after the timeout must not become an unhandled rejection.
+    const lookup = becauseYouListened({ db: database, online: useNetwork.getState().online }, artist, () => false, 20).catch(() => null);
+    const r = await Promise.race([lookup, timeout]);
+    return r?.data?.artists.map((a) => a.name) ?? [];
+  } catch {
+    return [];
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 // ---------------------------------------------------------------- ListenBrainz

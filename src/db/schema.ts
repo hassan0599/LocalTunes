@@ -201,6 +201,20 @@ const MIGRATIONS: string[] = [
     recording_mbid TEXT
   );
   `,
+
+  // v7 — 1.3: listening history (one row per play, for stats by week / month / year) and
+  // an "edited" flag on tracks the user corrected by hand, so tag re-reads never undo it.
+  `
+  ALTER TABLE tracks ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+
+  CREATE TABLE plays (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+    played_at INTEGER NOT NULL
+  );
+  CREATE INDEX idx_plays_played_at ON plays(played_at);
+  CREATE INDEX idx_plays_track ON plays(track_id);
+  `,
 ];
 
 export async function migrate(db: SQLiteDatabase): Promise<void> {

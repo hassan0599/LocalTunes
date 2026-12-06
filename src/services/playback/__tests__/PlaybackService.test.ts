@@ -93,6 +93,10 @@ jest.mock('@/db/queries', () => ({
   getTracksByIds: jest.fn(async () => []),
   markPlayed: jest.fn(async () => {}),
   setTrackDurationIfMissing: jest.fn(async () => {}),
+  listTracks: jest.fn(async () => []),
+}));
+jest.mock('@/services/musicbrainz/suggestions', () => ({
+  becauseYouListened: jest.fn(async () => ({ data: null, stale: false, fetchedAt: 0 })),
 }));
 
 const track = (id: number): Track =>
@@ -399,3 +403,116 @@ describe('ListenBrainz listens', () => {
   });
 });
 
+
+describe('batch queue actions', () => {
+  it('plays several songs next in order and appends several to the end', async () => {
+    const { svc, usePlayer } = await load();
+    await svc.setupPlayback({} as never);
+    svc.playTracks(tracks.slice(0, 2), 0);
+    flush();
+    svc.playNextTracks([track(8), track(9)]);
+    svc.addTracksToQueue([track(6), track(7)]);
+    flush();
+    expect(usePlayer.getState().queue.map((t) => t.id)).toEqual([1, 8, 9, 2, 6, 7]);
+    expect(mockNative.items.map((i) => (i as { uri: string }).uri)).toEqual([1, 8, 9, 2, 6, 7].map((id) => `file:///music/${id}.mp3`));
+    expect(usePlayer.getState().index).toBe(0);
+  });
+
+  it('starts playing when the queue is empty', async () => {
+    const { svc, usePlayer } = await load();
+    await svc.setupPlayback({} as never);
+    svc.playNextTracks([track(3), track(4)]);
+    flush();
+    expect(usePlayer.getState().queue.map((t) => t.id)).toEqual([3, 4]);
+  });
+});
+
+describe('refreshQueueTracks', () => {
+  it('replaces queued songs with their edited info without touching playback', async () => {
+    const { svc, usePlayer, queries } = await load();
+    await svc.setupPlayback({} as never);
+    svc.playTracks(tracks.slice(0, 3), 1);
+    flush();
+    (queries as unknown as { getTracksByIds: jest.Mock }).getTracksByIds.mockResolvedValueOnce([{ ...track(2), title: 'Edited' }]);
+    const before = mockNative.items.slice();
+    await svc.refreshQueueTracks();
+    expect(usePlayer.getState().queue.map((t) => t.title)).toEqual(['Song 1', 'Edited', 'Song 3']);
+    expect(usePlayer.getState().index).toBe(1);
+    expect(mockNative.items).toEqual(before);
+  });
+});
+
+describe('autoplay', () => {
+  const by = (id: number, artist: string) => ({ ...track(id), artist }) as Track;
+  const library = [by(1, 'A'), by(2, 'A'), by(3, 'B'), by(4, 'C')];
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+
+  async function start(opts: { autoplay?: boolean } = {}) {
+    const loaded = await load();
+    const queries = loaded.queries as unknown as { listTracks: jest.Mock };
+    queries.listTracks.mockResolvedValue(library);
+    await loaded.svc.setupPlayback({} as never);
+    if (opts.autoplay === false) loaded.svc.setAutoplay(false);
+    return { ...loaded, listTracks: queries.listTracks };
+  }
+
+  it('adds songs from the library when the last song starts', async () => {
+    const { svc, usePlayer } = await start();
+    svc.playTracks([library[0]], 0);
+    flush();
+    await settle();
+    const ids = usePlayer.getState().queue.map((t) => t.id);
+    expect(ids[0]).toBe(1);
+    expect(ids.slice(1).sort()).toEqual([2, 3, 4]);
+    expect(ids[1]).toBe(2); // same artist first
+    expect(mockNative.items).toHaveLength(4);
+    expect(usePlayer.getState().index).toBe(0);
+  });
+
+  it('does nothing before the last song, when switched off, or with repeat on', async () => {
+    let s = await start();
+    s.svc.playTracks(library.slice(0, 2), 0);
+    flush();
+    await settle();
+    expect(s.listTracks).not.toHaveBeenCalled();
+
+    s = await start({ autoplay: false });
+    s.svc.playTracks([library[0]], 0);
+    flush();
+    await settle();
+    expect(s.usePlayer.getState().queue).toHaveLength(1);
+
+    s = await start();
+    s.svc.cycleRepeat(); // repeat all
+    s.svc.playTracks([library[0]], 0);
+    flush();
+    await settle();
+    expect(s.usePlayer.getState().queue).toHaveLength(1);
+  });
+
+  it('extends each queue end only once', async () => {
+    const { svc, listTracks } = await start();
+    svc.playTracks([library[0]], 0);
+    flush();
+    await settle();
+    mockEmit();
+    flush();
+    await settle();
+    expect(listTracks).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up if the queue changed while it was looking', async () => {
+    const { svc, usePlayer, listTracks } = await start();
+    let release!: (v: Track[]) => void;
+    listTracks.mockImplementationOnce(() => new Promise<Track[]>((r) => (release = r)));
+    svc.playTracks([library[0]], 0);
+    flush();
+    svc.playTracks([library[2], library[3]], 0); // user picks something else meanwhile
+    flush();
+    release(library);
+    await settle();
+    expect(usePlayer.getState().queue.map((t) => t.id)).toEqual([3, 4]);
+  });
+});

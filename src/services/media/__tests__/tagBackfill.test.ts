@@ -40,3 +40,11 @@ describe('backfillUpdates', () => {
     ).toEqual({ genre: 'Folk', replay_gain_db: -2.5 });
   });
 });
+
+describe('backfillUpdates on songs the user edited', () => {
+  it('only fills technical fields, never the edited song info', () => {
+    expect(
+      backfillUpdates(row({ edited: 1, title: 'My Title', genre: null }), { title: 'Tag Title', artist: 'Tag Artist', genre: 'Rock', replayGainDb: -3, durationMs: 4000 }),
+    ).toEqual({ replay_gain_db: -3, duration_ms: 4000 });
+  });
+});

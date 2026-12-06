@@ -22,22 +22,27 @@ interface Props {
   onLongPress?: (track: Track) => void;
   /** Hide the cover (album pages show track numbers instead). */
   index?: number;
+  /** Selection mode: a checkbox replaces the ⋯ button and `onPress` toggles the song. */
+  selecting?: boolean;
+  selected?: boolean;
 }
 
-export const TrackRow = memo(function TrackRow({ track, active, onPress, onLongPress, index }: Props) {
+export const TrackRow = memo(function TrackRow({ track, active, onPress, onLongPress, index, selecting, selected }: Props) {
   const t = useTheme();
   const subtitle = [track.artist, track.album].filter(Boolean).join(' · ') || 'Unknown artist';
   const duration = track.duration_ms ? formatTime(track.duration_ms / 1000) : '';
+  const menu = onLongPress && !selecting ? onLongPress : undefined;
   return (
     <Pressable
       onPress={() => onPress(track)}
-      onLongPress={onLongPress ? () => onLongPress(track) : undefined}
-      style={({ pressed }) => [styles.row, pressed && { backgroundColor: t.surface }]}
-      accessibilityRole="button"
+      onLongPress={selecting ? () => onPress(track) : menu ? () => menu(track) : undefined}
+      style={({ pressed }) => [styles.row, (pressed || selected) && { backgroundColor: t.surface }]}
+      accessibilityRole={selecting ? 'checkbox' : 'button'}
+      accessibilityState={selecting ? { checked: !!selected } : undefined}
       accessibilityLabel={`${track.title}, ${subtitle}${duration ? `, ${duration}` : ''}${active ? ', now playing' : ''}`}
-      accessibilityHint="Plays this song."
-      accessibilityActions={onLongPress ? [{ name: 'longpress', label: 'More actions' }] : undefined}
-      onAccessibilityAction={(e) => e.nativeEvent.actionName === 'longpress' && onLongPress?.(track)}
+      accessibilityHint={selecting ? (selected ? 'Removes this song from the selection.' : 'Adds this song to the selection.') : 'Plays this song.'}
+      accessibilityActions={menu ? [{ name: 'longpress', label: 'More actions' }] : undefined}
+      onAccessibilityAction={(e) => e.nativeEvent.actionName === 'longpress' && menu?.(track)}
     >
       {index !== undefined ? (
         <Text style={[styles.index, { color: active ? t.accent : t.textMuted }]}>{index}</Text>
@@ -54,9 +59,14 @@ export const TrackRow = memo(function TrackRow({ track, active, onPress, onLongP
         </Text>
       </View>
       {!!duration && <Text style={[styles.duration, { color: t.textMuted }]}>{duration}</Text>}
-      {onLongPress && (
+      {selecting && (
+        <View style={styles.more} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+          <Ionicons name={selected ? 'checkmark-circle' : 'ellipse-outline'} size={24} color={selected ? t.accent : t.textMuted} />
+        </View>
+      )}
+      {menu && (
         <Pressable
-          onPress={() => onLongPress(track)}
+          onPress={() => menu(track)}
           hitSlop={6}
           style={styles.more}
           accessibilityRole="button"

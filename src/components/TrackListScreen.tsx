@@ -11,10 +11,12 @@ import { selectCurrentTrack, usePlayer } from '@/state/player';
 
 import { MiniPlayer } from './MiniPlayer';
 import { HeroGradient } from './ScreenHeader';
+import { SelectionBar } from './SelectionBar';
 import type { SheetOption } from './Sheet';
 import { radius, TOUCH, useTheme } from './theme';
 import { showTrackActions } from './trackActions';
 import { TRACK_ROW_HEIGHT, TrackRow } from './TrackRow';
+import { useTrackSelection } from './useTrackSelection';
 
 interface Props {
   title: string;
@@ -26,18 +28,23 @@ interface Props {
   actions?: ReactNode;
   /** Extra per-track menu options (e.g. reordering in a playlist). */
   extraActions?: (track: Track, index: number) => SheetOption[];
+  /** Extra options for several selected songs (e.g. remove them from a playlist). */
+  extraBatchActions?: (tracks: Track[]) => SheetOption[];
   /** Show track numbers instead of covers (album pages). */
   numbered?: boolean;
   empty?: ReactNode;
 }
 
 /** Album, artist and playlist pages: artwork hero, Play/Shuffle buttons, track list, mini player. */
-export function TrackListScreen({ title, tracks, art, subtitle, actions, extraActions, numbered, empty }: Props) {
+export function TrackListScreen({ title, tracks, art, subtitle, actions, extraActions, extraBatchActions, numbered, empty }: Props) {
   const t = useTheme();
   const db = useSQLiteContext();
   const insets = useSafeAreaInsets();
   const currentId = usePlayer((s) => selectCurrentTrack(s)?.id);
-  const onPress = useCallback((track: Track) => playTracks(tracks, tracks.indexOf(track)), [tracks]);
+  const selection = useTrackSelection();
+  const { active: selecting, ids: selectedIds, start: startSelecting, toggle } = selection;
+  const play = useCallback((track: Track) => playTracks(tracks, tracks.indexOf(track)), [tracks]);
+  const onPress = selecting ? toggle : play;
   const totalMs = tracks.reduce((n, tr) => n + (tr.duration_ms ?? 0), 0);
   const meta = [subtitle, `${tracks.length} ${tracks.length === 1 ? 'song' : 'songs'}`, totalMs ? formatDuration(totalMs) : null]
     .filter(Boolean)
@@ -49,6 +56,7 @@ export function TrackListScreen({ title, tracks, art, subtitle, actions, extraAc
       <FlatList
         data={tracks}
         keyExtractor={(item, i) => `${item.id}-${i}`}
+        extraData={selectedIds}
         ListHeaderComponent={
           <View style={{ paddingTop: insets.top + 56 }}>
             <HeroGradient height={insets.top + 420} />
@@ -60,7 +68,12 @@ export function TrackListScreen({ title, tracks, art, subtitle, actions, extraAc
               <Text style={{ color: t.textMuted, alignSelf: 'stretch' }}>{meta}</Text>
             </View>
             <View style={styles.controls}>
-              <View style={styles.leftActions}>{actions}</View>
+              <View style={styles.leftActions}>
+                {actions}
+                {tracks.length > 0 && !selecting && (
+                  <HeaderIconButton icon="checkmark-circle-outline" label="Select songs" onPress={() => startSelecting()} />
+                )}
+              </View>
               <Pressable
                 onPress={() => playTracksShuffled(tracks)}
                 disabled={!tracks.length}
@@ -91,13 +104,16 @@ export function TrackListScreen({ title, tracks, art, subtitle, actions, extraAc
             index={numbered ? (item.track_no ?? index + 1) : undefined}
             active={item.id === currentId}
             onPress={onPress}
-            onLongPress={(tr) => showTrackActions(db, tr, extraActions?.(tr, index))}
+            onLongPress={(tr) => showTrackActions(db, tr, extraActions?.(tr, index), () => startSelecting(tr.id))}
+            selecting={selecting}
+            selected={selectedIds.has(item.id)}
           />
         )}
         style={{ flex: 1 }}
         initialNumToRender={Math.ceil(800 / TRACK_ROW_HEIGHT)}
       />
       <View style={{ paddingBottom: insets.bottom }}>
+        <SelectionBar selection={selection} tracks={tracks} extraActions={extraBatchActions} />
         <MiniPlayer />
       </View>
     </View>
@@ -109,7 +125,15 @@ function formatDuration(ms: number): string {
   return min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`;
 }
 
-export function HeaderIconButton({ icon, label, onPress }: { icon: 'ellipsis-horizontal' | 'add-circle-outline' | 'swap-vertical'; label: string; onPress: () => void }) {
+export function HeaderIconButton({
+  icon,
+  label,
+  onPress,
+}: {
+  icon: 'ellipsis-horizontal' | 'add-circle-outline' | 'swap-vertical' | 'checkmark-circle-outline' | 'create-outline';
+  label: string;
+  onPress: () => void;
+}) {
   const t = useTheme();
   return (
     <Pressable onPress={onPress} hitSlop={8} style={styles.iconBtn} accessibilityRole="button" accessibilityLabel={label}>

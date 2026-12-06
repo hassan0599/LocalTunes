@@ -24,12 +24,14 @@ import { createPlaylist, listPlaylists, type PlaylistSummary } from '@/db/playli
 import { IconButton } from '@/components/IconButton';
 import { ScreenHeader } from '@/components/ScreenHeader';
 import { SegmentedControl } from '@/components/SegmentedControl';
+import { SelectionBar } from '@/components/SelectionBar';
 import { SmartPlaylistArt } from '@/components/SmartPlaylistArt';
 import { SMART_PLAYLISTS, smartPlaylistCounts } from '@/db/smartPlaylists';
 import { TOUCH, useTheme } from '@/components/theme';
 import { showTrackActions } from '@/components/trackActions';
 import { TRACK_ROW_HEIGHT, TrackRow } from '@/components/TrackRow';
 import { useLibraryQuery } from '@/components/useLibraryQuery';
+import { useTrackSelection } from '@/components/useTrackSelection';
 import {
   listAlbums,
   listArtists,
@@ -97,6 +99,7 @@ export default function LibraryScreen() {
           ) : (
             <>
               <IconButton icon="add-circle-outline" label="Import audio files" onPress={onImport} size={28} />
+              <IconButton icon="stats-chart-outline" label="Listening stats" onPress={() => router.push('/stats')} size={24} />
               <IconButton icon="settings-outline" label="Settings" onPress={() => router.push('/settings')} size={26} />
             </>
           )
@@ -122,11 +125,17 @@ function Songs({ sort, onSort, onImport }: { sort: SongSort; onSort: () => void;
   const { data: tracks, loading } = useLibraryQuery((d) => listTracks(d, sort), [sort], [] as Track[]);
   const currentId = usePlayer((s) => selectCurrentTrack(s)?.id);
 
-  const onPress = useCallback(
+  const selection = useTrackSelection();
+  const { active: selecting, ids: selectedIds, start: startSelecting, toggle } = selection;
+  const play = useCallback(
     (track: Track) => playTracks(tracks, tracks.indexOf(track)),
     [tracks],
   );
-  const onLongPress = useCallback((track: Track) => showTrackActions(db, track), [db]);
+  const onPress = selecting ? toggle : play;
+  const onLongPress = useCallback(
+    (track: Track) => showTrackActions(db, track, [], () => startSelecting(track.id)),
+    [db, startSelecting],
+  );
   const scanning = useScan((s) => s.scanning);
   const [pulled, setPulled] = useState(false);
   const onRefresh = useCallback(async () => {
@@ -163,32 +172,51 @@ function Songs({ sort, onSort, onImport }: { sort: SongSort; onSort: () => void;
   }
 
   return (
-    <FlatList
-      data={tracks}
-      keyExtractor={(item) => String(item.id)}
-      refreshControl={refreshControl}
-      getItemLayout={(_, index) => ({
-        length: TRACK_ROW_HEIGHT,
-        offset: LIST_HEADER_HEIGHT + TRACK_ROW_HEIGHT * index,
-        index,
-      })}
-      ListHeaderComponent={
-        <View style={styles.listHeader}>
-          <Text style={{ color: t.textMuted }}>
-            {tracks.length} {tracks.length === 1 ? 'song' : 'songs'}
-          </Text>
-          <Pressable onPress={onSort} style={styles.sortBtn} accessibilityRole="button" accessibilityLabel={`Sort by ${SORT_LABEL[sort]}. Tap to change.`}>
-            <Ionicons name="swap-vertical" size={16} color={t.accent} />
-            <Text style={{ color: t.accent, fontWeight: '600' }}>{SORT_LABEL[sort]}</Text>
-          </Pressable>
-        </View>
-      }
-      renderItem={({ item }) => (
-        <TrackRow track={item} active={item.id === currentId} onPress={onPress} onLongPress={onLongPress} />
-      )}
-      initialNumToRender={20}
-      windowSize={11}
-    />
+    <View style={styles.screen}>
+      <FlatList
+        data={tracks}
+        keyExtractor={(item) => String(item.id)}
+        extraData={selectedIds}
+        refreshControl={refreshControl}
+        getItemLayout={(_, index) => ({
+          length: TRACK_ROW_HEIGHT,
+          offset: LIST_HEADER_HEIGHT + TRACK_ROW_HEIGHT * index,
+          index,
+        })}
+        ListHeaderComponent={
+          <View style={styles.listHeader}>
+            <Text style={{ color: t.textMuted }}>
+              {tracks.length} {tracks.length === 1 ? 'song' : 'songs'}
+            </Text>
+            <View style={styles.headerActions}>
+              {!selecting && (
+                <Pressable onPress={() => startSelecting()} style={styles.sortBtn} accessibilityRole="button" accessibilityLabel="Select songs">
+                  <Ionicons name="checkmark-circle-outline" size={16} color={t.accent} />
+                  <Text style={{ color: t.accent, fontWeight: '600' }}>Select</Text>
+                </Pressable>
+              )}
+              <Pressable onPress={onSort} style={styles.sortBtn} accessibilityRole="button" accessibilityLabel={`Sort by ${SORT_LABEL[sort]}. Tap to change.`}>
+                <Ionicons name="swap-vertical" size={16} color={t.accent} />
+                <Text style={{ color: t.accent, fontWeight: '600' }}>{SORT_LABEL[sort]}</Text>
+              </Pressable>
+            </View>
+          </View>
+        }
+        renderItem={({ item }) => (
+          <TrackRow
+            track={item}
+            active={item.id === currentId}
+            onPress={onPress}
+            onLongPress={onLongPress}
+            selecting={selecting}
+            selected={selectedIds.has(item.id)}
+          />
+        )}
+        initialNumToRender={20}
+        windowSize={11}
+      />
+      <SelectionBar selection={selection} tracks={tracks} />
+    </View>
   );
 }
 
@@ -351,6 +379,7 @@ const styles = StyleSheet.create({
   segments: { paddingBottom: 8 },
   listHeader: { height: LIST_HEADER_HEIGHT, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16 },
   sortBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: TOUCH, paddingLeft: 8 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12 },
   emptyTitle: { fontSize: 20, fontWeight: '700' },
   emptyBody: { textAlign: 'center', fontSize: 15 },

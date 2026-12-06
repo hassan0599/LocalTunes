@@ -1,5 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import Constants from 'expo-constants';
+import { router } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
@@ -25,7 +26,7 @@ import {
   validateToken,
 } from '@/services/listenbrainz/listenbrainz';
 import { clearLyrics, LYRICS_ONLINE_KEY } from '@/services/lyrics/lyrics';
-import { refreshScrobbling, setNormalize, setPlaybackRate } from '@/services/playback/PlaybackService';
+import { refreshScrobbling, setAutoplay, setNormalize, setPlaybackRate } from '@/services/playback/PlaybackService';
 import { useDownloads } from '@/state/downloads';
 import { useLibraryVersion } from '@/state/library';
 import { usePlayer } from '@/state/player';
@@ -49,6 +50,7 @@ export default function SettingsScreen() {
   const [hidden, setHidden] = useState(0);
   const [gainInfo, setGainInfo] = useState<{ tagged: number; total: number } | null>(null);
   const normalize = usePlayer((s) => s.normalize);
+  const autoplay = usePlayer((s) => s.autoplay);
   const [lyricsOnline, setLyricsOnline] = useState(true);
   const [lb, setLb] = useState<LbState>({ user: null, rejected: false, pending: 0 });
   const [busy, setBusy] = useState<Busy | null>(null);
@@ -152,6 +154,7 @@ export default function SettingsScreen() {
       // Apply restored settings to the running app too.
       if (typeof rep.settings['player.rate'] === 'number') setPlaybackRate(rep.settings['player.rate']);
       if (typeof rep.settings['player.normalize'] === 'boolean') setNormalize(rep.settings['player.normalize']);
+      if (typeof rep.settings['player.autoplay'] === 'boolean') setAutoplay(rep.settings['player.autoplay']);
       if (typeof rep.settings['downloads.wifiOnly'] === 'boolean') await setWifiOnly(rep.settings['downloads.wifiOnly']);
       await loadWishlist(db);
       const lines = [
@@ -247,6 +250,20 @@ export default function SettingsScreen() {
             }
           />
           <Row
+            icon="infinite-outline"
+            title="Keep playing similar songs"
+            subtitle="When the queue ends, add songs from your library by the same or similar artists, or in the same genre"
+            right={
+              <Switch
+                value={autoplay}
+                onValueChange={setAutoplay}
+                trackColor={{ true: t.accent, false: t.elevated }}
+                thumbColor="#FFFFFF"
+                accessibilityLabel="Keep playing similar songs"
+              />
+            }
+          />
+          <Row
             icon="document-text-outline"
             title="Look up lyrics online"
             subtitle="Searches LRCLIB by song title and artist when a song has no lyrics of its own"
@@ -263,6 +280,12 @@ export default function SettingsScreen() {
               />
             }
           />
+        </Section>
+
+        <Section title="Library">
+          <Row icon="stats-chart-outline" title="Listening stats" subtitle="Top songs, artists and albums, and what you played lately" onPress={() => router.push('/stats')} />
+          <Row icon="copy-outline" title="Find duplicate songs" subtitle="Songs you have more than one copy of" onPress={() => router.push('/duplicates')} />
+          <Row icon="image-outline" title="Find missing cover art" subtitle="From other songs on the same album, or online" onPress={() => router.push('/cover-art')} />
         </Section>
 
         <Section title="ListenBrainz">

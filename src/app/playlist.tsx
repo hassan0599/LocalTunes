@@ -103,6 +103,17 @@ export default function PlaylistScreen() {
         });
         return opts;
       }}
+      extraBatchActions={(selected) => [
+        {
+          label: 'Remove from this playlist',
+          icon: 'remove-circle-outline' as const,
+          onPress: async () => {
+            const ids = new Set(selected.map((tr) => tr.id));
+            for (const e of entries) if (ids.has(e.id)) await removeFromPlaylist(db, id, e.position);
+            bump();
+          },
+        },
+      ]}
       empty={
         <View style={styles.empty}>
           <Text style={{ color: t.text, fontSize: 18, fontWeight: '700' }}>Let’s add some songs</Text>

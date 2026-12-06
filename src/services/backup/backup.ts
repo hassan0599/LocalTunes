@@ -54,7 +54,7 @@ export interface Backup {
 }
 
 /** Settings worth carrying to a new phone (never credentials). */
-export const BACKED_UP_SETTINGS = ['player.rate', 'player.normalize', 'downloads.wifiOnly'] as const;
+export const BACKED_UP_SETTINGS = ['player.rate', 'player.normalize', 'player.autoplay', 'downloads.wifiOnly'] as const;
 
 export async function buildBackup(db: SQLiteDatabase, now: Date, appVersion?: string): Promise<Backup> {
   const rows = await db.getAllAsync<Track>('SELECT * FROM tracks ORDER BY id');

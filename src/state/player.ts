@@ -24,6 +24,8 @@ export interface PlayerState {
   sleep: SleepTimer | null;
   /** Volume normalization from ReplayGain tags. */
   normalize: boolean;
+  /** Keep playing similar songs from the library when the queue ends. */
+  autoplay: boolean;
 }
 
 export const usePlayer = create<PlayerState>(() => ({
@@ -39,6 +41,7 @@ export const usePlayer = create<PlayerState>(() => ({
   rate: 1,
   sleep: null,
   normalize: true,
+  autoplay: true,
 }));
 
 export const selectCurrentTrack = (s: PlayerState): Track | undefined => s.queue[s.index];

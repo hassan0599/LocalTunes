@@ -23,6 +23,8 @@ export interface Track {
   play_count: number;
   /** ReplayGain track gain in dB, from the file's tags (null when untagged). */
   replay_gain_db: number | null;
+  /** 1 once the user edited the song's info in the app (tag re-reads then leave it alone). */
+  edited: number;
 }
 
 export type NewTrack = Pick<Track, 'title' | 'file_uri' | 'source'> &
@@ -122,12 +124,49 @@ export async function setTrackDurationIfMissing(db: SQLiteDatabase, id: number, 
   await db.runAsync('UPDATE tracks SET duration_ms = ? WHERE id = ? AND duration_ms IS NULL', Math.round(ms), id);
 }
 
-export async function markPlayed(db: SQLiteDatabase, id: number): Promise<void> {
-  await db.runAsync(
-    'UPDATE tracks SET play_count = play_count + 1, last_played_at = ? WHERE id = ?',
-    Date.now(),
-    id,
+/** Count a play: the track's totals plus one row in the listening history. */
+export async function markPlayed(db: SQLiteDatabase, id: number, now = Date.now()): Promise<void> {
+  await db.runAsync('UPDATE tracks SET play_count = play_count + 1, last_played_at = ? WHERE id = ?', now, id);
+  await db.runAsync('INSERT INTO plays (track_id, played_at) SELECT id, ? FROM tracks WHERE id = ?', now, id);
+}
+
+/** "jazz ,  Swing,,Jazz" → "jazz, Swing": trimmed, empty and repeated (any case) genres dropped. */
+export function cleanGenre(input: string): string | null {
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const raw of input.split(',')) {
+    const g = raw.trim();
+    if (!g || seen.has(g.toLowerCase())) continue;
+    seen.add(g.toLowerCase());
+    parts.push(g);
+  }
+  return parts.length ? parts.join(', ') : null;
+}
+
+/** Song info the user can edit. Only the fields present are changed. */
+export type TrackEdit = Partial<Pick<Track, 'title' | 'artist' | 'album' | 'album_artist' | 'track_no' | 'genre'>>;
+
+const EDITABLE: (keyof TrackEdit)[] = ['title', 'artist', 'album', 'album_artist', 'track_no', 'genre'];
+
+/** Apply an edit to one or more tracks and mark them as edited. Returns how many changed. */
+export async function updateTrackInfo(db: SQLiteDatabase, ids: number[], edit: TrackEdit): Promise<number> {
+  const cols = EDITABLE.filter((c) => c in edit);
+  if (!ids.length || !cols.length) return 0;
+  if ('title' in edit && !edit.title?.trim()) throw new Error('A song needs a title.');
+  const res = await db.runAsync(
+    `UPDATE tracks SET ${cols.map((c) => `${c} = ?`).join(', ')}, edited = 1
+     WHERE id IN (SELECT value FROM json_each(?))`,
+    ...cols.map((c) => edit[c] ?? null),
+    JSON.stringify(ids),
   );
+  // Lyrics looked up online by title + artist (or "not found") belong to the old name.
+  if ('title' in edit || 'artist' in edit) {
+    await db.runAsync(
+      `DELETE FROM lyrics WHERE source IN ('lrclib', 'none') AND track_id IN (SELECT value FROM json_each(?))`,
+      JSON.stringify(ids),
+    );
+  }
+  return res.changes;
 }
 
 export async function deleteTrack(db: SQLiteDatabase, id: number): Promise<void> {

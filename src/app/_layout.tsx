@@ -102,6 +102,10 @@ export default function RootLayout() {
           <Stack.Screen name="queue" options={{ title: 'Queue' }} />
           <Stack.Screen name="folder" options={{ title: 'Folder' }} />
           <Stack.Screen name="library-genre" options={{ title: 'Genre' }} />
+          <Stack.Screen name="edit-track" options={{ title: 'Edit song info' }} />
+          <Stack.Screen name="stats" options={{ title: 'Listening stats' }} />
+          <Stack.Screen name="duplicates" options={{ title: 'Duplicate songs' }} />
+          <Stack.Screen name="cover-art" options={{ title: 'Missing cover art' }} />
         </Stack>
         <SheetHost />
       </Bootstrap>

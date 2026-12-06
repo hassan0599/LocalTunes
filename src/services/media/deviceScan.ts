@@ -65,8 +65,14 @@ export function scanDevice(db: SQLiteDatabase, trigger: ScanTrigger): Promise<Sc
 
 /** Remember a device track the user deleted so rescans don't bring it back. */
 export async function ignoreDeviceAsset(db: SQLiteDatabase, deviceId: string): Promise<void> {
+  await ignoreDeviceAssets(db, [deviceId]);
+}
+
+/** Remember several deleted device tracks at once (one settings write). */
+export async function ignoreDeviceAssets(db: SQLiteDatabase, deviceIds: string[]): Promise<void> {
   const ignored = (await getSetting<string[]>(db, IGNORED_KEY)) ?? [];
-  if (!ignored.includes(deviceId)) await setSetting(db, IGNORED_KEY, [...ignored, deviceId]);
+  const next = [...new Set([...ignored, ...deviceIds])];
+  if (next.length !== ignored.length) await setSetting(db, IGNORED_KEY, next);
 }
 
 /** How many device songs were deleted from the library (and are kept out of rescans). */
